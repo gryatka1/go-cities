@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cities API</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: system-ui, sans-serif;
+      line-height: 1.5;
+      max-width: 52rem;
+      margin: 2rem auto;
+      padding: 0 1rem;
+      color: #1a1a1a;
+      background: #fafafa;
+    }
+    h1 { font-size: 1.5rem; margin-bottom: 0.25rem; }
+    .hint { color: #666; font-size: 0.875rem; margin-bottom: 1.5rem; }
+    section {
+      background: #fff;
+      border: 1px solid #ddd;
+      border-radius: 6px;
+      padding: 1rem 1.25rem;
+      margin-bottom: 1rem;
+    }
+    h2 { font-size: 1rem; margin: 0 0 0.75rem; }
+    label { display: block; font-size: 0.875rem; margin-bottom: 0.25rem; }
+    input {
+      width: 100%;
+      max-width: 20rem;
+      padding: 0.4rem 0.5rem;
+      margin-bottom: 0.75rem;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+    }
+    button {
+      padding: 0.45rem 0.9rem;
+      border: 1px solid #333;
+      border-radius: 4px;
+      background: #333;
+      color: #fff;
+      font-size: 0.875rem;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { background: #000; }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
+    button.btn-sm {
+      padding: 0.25rem 0.6rem;
+      font-size: 0.8rem;
+    }
+    button.btn-danger {
+      background: #b00020;
+      border-color: #b00020;
+    }
+    button.btn-danger:hover:not(:disabled) { background: #8a0019; }
+    .table-wrap {
+      margin-top: 1rem;
+      overflow-x: auto;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.875rem;
+    }
+    th, td {
+      border: 1px solid #ddd;
+      padding: 0.5rem 0.65rem;
+      text-align: left;
+    }
+    th {
+      background: #f4f4f4;
+      font-weight: 600;
+    }
+    tbody tr:nth-child(even) { background: #fafafa; }
+    .empty, .error, .status {
+      margin-top: 1rem;
+      font-size: 0.875rem;
+    }
+    .error { color: #b00020; }
+    .status { color: #0d6b0d; }
+    .added-label {
+      color: #666;
+      font-size: 0.8rem;
+    }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <h1>Cities API</h1>
+  <p class="hint">fetch → /cities/* на том же сервере</p>
+
+  <section>
+    <h2>GET /cities/list</h2>
+    <div id="list-message" class="hidden"></div>
+    <div id="list-table" class="table-wrap hidden"></div>
+  </section>
+
+  <section>
+    <h2>GET /cities/search</h2>
+    <form id="search-form">
+      <label for="search-name">name</label>
+      <input id="search-name" name="name" placeholder="Moscow">
+
+      <label for="search-country">countryCode</label>
+      <input id="search-country" name="countryCode" placeholder="RU">
+
+      <button type="submit">Искать</button>
+    </form>
+
+    <div id="search-message" class="hidden"></div>
+    <div id="search-table" class="table-wrap hidden"></div>
+  </section>
+
+  <script>
+    const cityFields = [
+      { key: 'Id', label: 'ID' },
+      { key: 'Name', label: 'Город' },
+      { key: 'Country', label: 'Страна' },
+      { key: 'Region', label: 'Регион' },
+    ];
+
+    let savedIds = new Set();
+    let lastSearchResults = null;
+
+    async function parseJSON(resp) {
+      const text = await resp.text();
+      try {
+        return { ok: resp.ok, status: resp.status, body: JSON.parse(text) };
+      } catch {
+        return { ok: false, status: resp.status, body: { error: text || 'Некорректный ответ' } };
+      }
+    }
+
+    function showMessage(el, text, type) {
+      el.textContent = text;
+      el.className = type;
+      el.classList.remove('hidden');
+    }
+
+    function hideMessage(el) {
+      el.className = 'hidden';
+      el.textContent = '';
+    }
+
+    function isSaved(id) {
+      return savedIds.has(Number(id));
+    }
+
+    function renderAddCell(city) {
+      if (isSaved(city.Id)) {
+        return '<td><span class="added-label">Уже добавлено</span></td>';
+      }
+      return '<td><button type="button" class="btn-sm add-btn" data-id="' + escapeAttr(city.Id) +
+        '" data-name="' + escapeAttr(city.Name) + '">Добавить</button></td>';
+    }
+
+    function renderDeleteCell(city) {
+      return '<td><button type="button" class="btn-sm btn-danger delete-btn" data-id="' +
+        escapeAttr(city.Id) + '">Удалить</button></td>';
+    }
+
+    function renderTable(container, cities, { withAdd = false, withDelete = false, emptyText = 'Ничего не найдено' } = {}) {
+      if (!cities.length) {
+        container.innerHTML = '<p class="empty">' + escapeHtml(emptyText) + '</p>';
+        container.classList.remove('hidden');
+        return;
+      }
+
+      const head = cityFields.map((f) => '<th>' + f.label + '</th>').join('');
+      const extraHead = (withAdd || withDelete) ? '<th></th>' : '';
+
+      const rows = cities.map((city) => {
+        const cells = cityFields.map((f) => {
+          const val = city[f.key];
+          return '<td>' + escapeHtml(val == null ? '' : String(val)) + '</td>';
+        }).join('');
+
+        let action = '';
+        if (withAdd) action = renderAddCell(city);
+        else if (withDelete) action = renderDeleteCell(city);
+        return '<tr>' + cells + action + '</tr>';
+      }).join('');
+
+      container.innerHTML =
+        '<table><thead><tr>' + head + extraHead + '</tr></thead><tbody>' + rows + '</tbody></table>';
+      container.classList.remove('hidden');
+
+      if (withAdd) {
+        container.querySelectorAll('.add-btn').forEach((btn) => {
+          btn.addEventListener('click', () => addCity(btn));
+        });
+      }
+      if (withDelete) {
+        container.querySelectorAll('.delete-btn').forEach((btn) => {
+          btn.addEventListener('click', () => deleteCity(btn));
+        });
+      }
+    }
+
+    function escapeHtml(s) {
+      return s
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function escapeAttr(s) {
+      return escapeHtml(String(s)).replace(/'/g, '&#39;');
+    }
+
+    function refreshSearchTable() {
+      if (!lastSearchResults) return;
+      renderTable(document.getElementById('search-table'), lastSearchResults, { withAdd: true });
+    }
+
+    async function loadList() {
+      const msg = document.getElementById('list-message');
+      const table = document.getElementById('list-table');
+      hideMessage(msg);
+
+      const resp = await fetch('/cities/list');
+      const { ok, body } = await parseJSON(resp);
+
+      if (!ok || body.error) {
+        table.classList.add('hidden');
+        table.innerHTML = '';
+        showMessage(msg, body.error || 'Ошибка загрузки списка', 'error');
+        return;
+      }
+
+      const cities = body.data || [];
+      savedIds = new Set(cities.map((c) => Number(c.Id)));
+      renderTable(table, cities, { withDelete: true, emptyText: 'Сохранённых городов пока нет' });
+      refreshSearchTable();
+    }
+
+    async function addCity(btn) {
+      const id = btn.dataset.id;
+      const name = btn.dataset.name;
+      const countryCode = document.getElementById('search-country').value;
+
+      btn.disabled = true;
+      btn.textContent = '…';
+
+      const params = new URLSearchParams({ id, name, countryCode });
+      const resp = await fetch('/cities/add?' + params, {
+        method: 'POST',
+      });
+      const { ok, body } = await parseJSON(resp);
+      const msg = document.getElementById('search-message');
+
+      if (!ok || body.error) {
+        showMessage(msg, body.error || 'Не удалось добавить город', 'error');
+        btn.disabled = false;
+        btn.textContent = 'Добавить';
+        return;
+      }
+
+      showMessage(msg, 'Город «' + (body.data?.Name || name) + '» добавлен', 'status');
+      await loadList();
+    }
+
+    async function deleteCity(btn) {
+      const id = btn.dataset.id;
+      const msg = document.getElementById('list-message');
+      hideMessage(msg);
+
+      btn.disabled = true;
+      btn.textContent = '…';
+
+      const resp = await fetch('/cities/' + encodeURIComponent(id), {
+        method: 'DELETE',
+      });
+      const { ok, body } = await parseJSON(resp);
+
+      if (!ok || body.error) {
+        showMessage(msg, body.error || 'Не удалось удалить город', 'error');
+        btn.disabled = false;
+        btn.textContent = 'Удалить';
+        return;
+      }
+
+      showMessage(msg, 'Город удалён', 'status');
+      await loadList();
+    }
+
+    document.getElementById('search-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const msg = document.getElementById('search-message');
+      const table = document.getElementById('search-table');
+      hideMessage(msg);
+      table.classList.add('hidden');
+      table.innerHTML = '';
+      lastSearchResults = null;
+
+      const params = new URLSearchParams(new FormData(e.target));
+      const resp = await fetch('/cities/search?' + params);
+      const { ok, body } = await parseJSON(resp);
+
+      if (!ok || body.error) {
+        showMessage(msg, body.error || 'Ошибка поиска', 'error');
+        return;
+      }
+
+      lastSearchResults = body.data || [];
+      renderTable(table, lastSearchResults, { withAdd: true });
+    });
+
+    loadList();
+  </script>
+</body>
+</html>
